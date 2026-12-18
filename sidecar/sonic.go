@@ -163,9 +163,12 @@ func scan(db *sql.DB, models map[string]model) (bool, error) {
 		if strings.HasPrefix(d.Name(), ".") || !audioExt[strings.ToLower(filepath.Ext(d.Name()))] {
 			return nil
 		}
+		// A file that cannot be read, such as a dangling link, is skipped rather than
+		// ending the pass before the files after it.
 		st, err := os.Stat(path)
 		if err != nil {
-			return err
+			log.Printf("skip %s: %v", path, err)
+			return nil
 		}
 		seen[path] = true
 		now := stamp{st.ModTime().Unix(), st.Size()}
@@ -196,7 +199,8 @@ func scan(db *sql.DB, models map[string]model) (bool, error) {
 		return nil
 	})
 	if err != nil {
-		return false, err
+		// What was stored before the error still goes into the index.
+		return changed > 0, err
 	}
 	gone := 0
 	if len(seen) > 0 {

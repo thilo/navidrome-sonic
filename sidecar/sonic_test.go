@@ -298,6 +298,14 @@ func TestIndex(t *testing.T) {
 			t.Error(params, w.Body.String())
 		}
 	}
+	// A negative page is refused, one past the end is empty, also where page*count overflows.
+	for page, want := range map[string]int{"-1": 400, "1": 200, "9223372036854775807": 200} {
+		w := httptest.NewRecorder()
+		handle(w, httptest.NewRequest("GET", "/mood?name=happy&seed=1&count=10&min=0&page="+page, nil))
+		if w.Code != want || want == 200 && w.Body.String() != "{\"matches\":[]}\n" {
+			t.Error(page, w.Code, w.Body.String())
+		}
+	}
 	// Pages of one seed repeat and do not overlap; another seed reorders them.
 	var many []row
 	var want []string
@@ -355,6 +363,8 @@ func TestScan(t *testing.T) {
 	music = t.TempDir()
 	ffmpeg(t, "-f", "lavfi", "-i", "sine=f=440:d=5", "-metadata", "title=A", music+"/a.mp3")
 	ffmpeg(t, "-f", "lavfi", "-i", "sine=f=660:d=5", "-metadata", "title=B", music+"/b.mp3")
+	// Sorts before the others and cannot be read: skipped, not the end of the pass.
+	os.Symlink("/nonexistent", music+"/0.mp3")
 	db, err := openDB(filepath.Join(t.TempDir(), "sonic.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -426,6 +436,34 @@ func TestScan(t *testing.T) {
 	mustScan()
 	if analysed() != 4 {
 		t.Error(analysed())
+	}
+}
+
+// A file of NaN samples gets no embedding instead of a NaN one, and a tag too large
+// for the probe's output limit fails the file instead of being read into memory.
+func TestBadFiles(t *testing.T) {
+	tmp := t.TempDir()
+	nan := make([]float32, sr*10)
+	for i := range nan {
+		nan[i] = float32(math.NaN())
+	}
+	run(t, f32bytes(nan), "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "f32le", "-ar", strconv.Itoa(sr),
+		"-ac", "1", "-i", "-", "-c:a", "pcm_f32le", tmp+"/nan.wav")
+	mean := func(in []float32) ([]float32, error) {
+		s := float32(0)
+		for _, x := range in {
+			s += x
+		}
+		return []float32{s / float32(len(in))}, nil
+	}
+	if vec, _, err := embed(map[string]model{"effnet": mean}, tmp+"/nan.wav", 10); vec != nil || err == nil {
+		t.Error("NaN embedding", vec, err)
+	}
+	meta := ";FFMETADATA1\ncomment=" + strings.Repeat("a", maxProbeOutput) + "\n"
+	os.WriteFile(tmp+"/meta.txt", []byte(meta), 0o644)
+	ffmpeg(t, "-f", "lavfi", "-i", "sine=d=1", "-i", tmp+"/meta.txt", "-map_metadata", "1", tmp+"/tag.flac")
+	if _, _, _, err := probe(tmp + "/tag.flac"); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Error("large tag", err)
 	}
 }
 

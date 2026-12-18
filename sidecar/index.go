@@ -22,6 +22,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -545,7 +546,14 @@ func (idx *Index) mood(name string, floor float64, seed int64, page, count int) 
 		return nil, err
 	}
 	rand.New(rand.NewSource(seed)).Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
-	start := min(page*count, len(out))
+	if page < 0 {
+		return nil, errors.New("page must not be negative")
+	}
+	// Compared before multiplying, which a large page would overflow.
+	if page > len(out)/count {
+		return []match{}, nil
+	}
+	start := page * count
 	return out[start:min(start+count, len(out))], nil
 }
 
