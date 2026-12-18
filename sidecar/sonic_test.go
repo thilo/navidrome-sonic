@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -259,11 +260,12 @@ func TestIndex(t *testing.T) {
 	if _, err := idx.find(1, 0, ""); err == nil {
 		t.Error("unknown size found")
 	}
-	res, _ := idx.similar(0, 2)
+	ctx := t.Context()
+	res, _ := idx.similar(ctx, 0, 2)
 	if picks := names(res); !slices.Equal(picks, []string{"other", "same"}) {
 		t.Error(picks)
 	}
-	res, _ = idx.route(0, 3, 4)
+	res, _ = idx.route(ctx, 0, 3, 4)
 	route := names(res)
 	if route[0] != "seed" || route[len(route)-1] != "far0" || len(slices.Compact(slices.Sorted(slices.Values(route)))) != len(route) {
 		t.Error(route)
@@ -272,10 +274,20 @@ func TestIndex(t *testing.T) {
 	if _, err := idx.db.Exec("DELETE FROM track WHERE path = 'other'"); err != nil {
 		t.Fatal(err)
 	}
-	sim, _ := idx.similar(0, 10)
-	res, _ = idx.route(0, 3, 4)
+	sim, _ := idx.similar(ctx, 0, 10)
+	res, _ = idx.route(ctx, 0, 3, 4)
 	if slices.Contains(append(names(sim), names(res)...), "other") || len(sim) == 0 {
 		t.Error(names(sim), names(res))
+	}
+
+	// A query whose caller has gone stops.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if res, err := idx.route(gone, 0, 3, 4); err == nil || res != nil {
+		t.Error("route after cancel", names(res), err)
+	}
+	if res, err := idx.similar(gone, 0, 10); err == nil || res != nil {
+		t.Error("similar after cancel", names(res), err)
 	}
 
 	// Moods: only tracks at the floor or above, a recording once even when it is in two libraries.

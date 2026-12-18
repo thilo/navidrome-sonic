@@ -19,6 +19,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -486,7 +487,7 @@ type match struct {
 	Similarity float64 `json:"similarity"`
 }
 
-func (idx *Index) similar(seed, count int) ([]match, error) {
+func (idx *Index) similar(ctx context.Context, seed, count int) ([]match, error) {
 	r := idx.rows()
 	if r.get(seed) == nil {
 		return nil, notFound(idx.paths[seed])
@@ -502,6 +503,9 @@ func (idx *Index) similar(seed, count int) ([]match, error) {
 	chosen, out, taken := []int{seed}, []match{}, map[string]bool{}
 	r.get(seed).take(taken)
 	for len(out) < count {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var left []int
 		for _, c := range ranked {
 			if !r.get(c).in(taken) {
@@ -560,7 +564,7 @@ func (idx *Index) mood(name string, floor float64, seed int64, page, count int) 
 // route returns a path from start to end: it steps along the straight line
 // between their vectors and at each step picks a nearby track under the same
 // constraints as a mix.
-func (idx *Index) route(start, end, count int) ([]match, error) {
+func (idx *Index) route(ctx context.Context, start, end, count int) ([]match, error) {
 	r := idx.rows()
 	for _, c := range []int{start, end} {
 		if r.get(c) == nil {
@@ -570,6 +574,9 @@ func (idx *Index) route(start, end, count int) ([]match, error) {
 	chosen := []int{start}
 	q := make([]float32, dims)
 	for i := range max(count-2, 0) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		t := float32(i+1) / float32(count-1)
 		for k := range q {
 			q[k] = idx.at(start)[k] + (idx.at(end)[k]-idx.at(start)[k])*t
