@@ -17,8 +17,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -27,6 +29,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	ort "github.com/yalue/onnxruntime_go"
 	"gonum.org/v1/gonum/dsp/fourier"
@@ -53,6 +56,39 @@ const (
 	maxPatches  = 20
 	minPatchRMS = 0.003
 )
+
+// Bounds on a child process, so that one file (a FIFO, a stream that never ends,
+// a tag of many megabytes) can neither stall the scan nor fill the sidecar's memory.
+const (
+	childTimeout   = 10 * time.Minute
+	maxProbeOutput = 1 << 20
+)
+
+// output runs a command under childTimeout and returns its stdout, or an error
+// once that exceeds maxProbeOutput bytes.
+func output(name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), childTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	out, err := io.ReadAll(io.LimitReader(stdout, maxProbeOutput+1))
+	if err == nil && len(out) > maxProbeOutput {
+		err = errors.New("output too large")
+	}
+	if err != nil {
+		cmd.Process.Kill()
+	}
+	if werr := cmd.Wait(); err == nil {
+		err = werr
+	}
+	return out, err
+}
 
 // sonic-decode, built from decode.c, next to the sidecar's binary.
 var decodeBin = func() string {
@@ -188,8 +224,8 @@ type artist struct {
 
 // probe returns the duration in seconds, the SongRef Navidrome matches by, and the album artist.
 func probe(path string) (float64, song, string, error) {
-	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "a:0", "-of", "json",
-		"-show_entries", "format=duration:format_tags:stream_tags", path).Output()
+	out, err := output("ffprobe", "-v", "error", "-select_streams", "a:0", "-of", "json",
+		"-show_entries", "format=duration:format_tags:stream_tags", path)
 	if err != nil {
 		return 0, song{}, "", fmt.Errorf("ffprobe: %w", err)
 	}
@@ -257,7 +293,7 @@ func probe(path string) (float64, song, string, error) {
 // audioHash returns the SHA-256 of the first audio stream's packets, copied without
 // decoding: equal for a moved or retagged file, so its embedding can be reused.
 func audioHash(path string) (string, error) {
-	out, err := exec.Command(decodeBin, "hash", path).Output()
+	out, err := output(decodeBin, "hash", path)
 	if err != nil {
 		return "", fmt.Errorf("sonic-decode: %w", err)
 	}
@@ -326,7 +362,9 @@ func loadModels() (map[string]model, error) {
 // embed returns the track's mean embedding and its mood scores, or nil if it is silent.
 func embed(models map[string]model, path string, duration float64) ([]float32, map[string]float64, error) {
 	first, step := layout(frames(duration))
-	cmd := exec.Command(decodeBin, "windows", path, strconv.Itoa(first), strconv.Itoa(step), strconv.Itoa(span))
+	ctx, cancel := context.WithTimeout(context.Background(), childTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, decodeBin, "windows", path, strconv.Itoa(first), strconv.Itoa(step), strconv.Itoa(span))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
@@ -365,13 +403,20 @@ func embed(models map[string]model, path string, duration float64) ([]float32, m
 		n++
 	}
 	if err := cmd.Wait(); err != nil {
-		return nil, nil, fmt.Errorf("sonic-decode: %s", strings.TrimSpace(stderr.String()))
+		return nil, nil, fmt.Errorf("sonic-decode: %v: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	if n == 0 {
 		return nil, nil, nil
 	}
 	for i := range sum {
 		sum[i] /= float32(n)
+	}
+	// Non-finite samples (NaN or Inf in a float file) can make the vector NaN, and
+	// the mood scores with it; one such row turns the index's statistics to NaN and fails every mood query.
+	for _, x := range sum {
+		if x := float64(x); math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, nil, errors.New("non-finite embedding")
+		}
 	}
 	scores := map[string]float64{}
 	for _, md := range moods {

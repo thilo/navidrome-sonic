@@ -56,6 +56,11 @@ var audioExt = map[string]bool{".mp3": true, ".flac": true, ".ogg": true, ".oga"
 
 var index atomic.Pointer[Index]
 
+// One query runs at a time: the sidecar has one CPU, and parallel queries would
+// only slow each other down. A waiting query gives up when its caller does, and
+// a running one stops at its next step (similar, route).
+var busy = make(chan struct{}, 1)
+
 func openDB(path string) (*sql.DB, error) {
 	return sql.Open("sqlite3", "file:"+path+"?_journal_mode=WAL&_busy_timeout=5000")
 }
@@ -163,9 +168,12 @@ func scan(db *sql.DB, models map[string]model) (bool, error) {
 		if strings.HasPrefix(d.Name(), ".") || !audioExt[strings.ToLower(filepath.Ext(d.Name()))] {
 			return nil
 		}
+		// A file that cannot be read, such as a dangling link, is skipped rather than
+		// ending the pass before the files after it.
 		st, err := os.Stat(path)
 		if err != nil {
-			return err
+			log.Printf("skip %s: %v", path, err)
+			return nil
 		}
 		seen[path] = true
 		now := stamp{st.ModTime().Unix(), st.Size()}
@@ -196,7 +204,8 @@ func scan(db *sql.DB, models map[string]model) (bool, error) {
 		return nil
 	})
 	if err != nil {
-		return false, err
+		// What was stored before the error still goes into the index.
+		return changed > 0, err
 	}
 	gone := 0
 	if len(seen) > 0 {
@@ -277,6 +286,12 @@ func handle(w http.ResponseWriter, r *http.Request) {
 		reply(200, map[string]int{"tracks": n})
 		return
 	}
+	select {
+	case busy <- struct{}{}:
+		defer func() { <-busy }()
+	case <-r.Context().Done():
+		return
+	}
 	if idx == nil {
 		fail(notFound("index not loaded"))
 		return
@@ -303,13 +318,13 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	case "/similar":
 		var s int
 		if s, err = seed(""); err == nil {
-			res, err = idx.similar(s, count)
+			res, err = idx.similar(r.Context(), s, count)
 		}
 	case "/path":
 		var s, e int
 		if s, err = seed("start_"); err == nil {
 			if e, err = seed("end_"); err == nil {
-				res, err = idx.route(s, e, count)
+				res, err = idx.route(r.Context(), s, e, count)
 			}
 		}
 	case "/mood":
