@@ -10,6 +10,7 @@ package main
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"net/url"
 	"strconv"
 
@@ -60,9 +61,14 @@ func (plugin) FindSonicPath(req sonicsimilarity.FindSonicPathRequest) (sonicsimi
 // Navidrome matches the answer within the requesting user's libraries, drops
 // repeats and trims it to the requested count. The plugin does not learn who
 // asks, so it requests three times as many: tracks in libraries that user
-// cannot open then leave room for ones in the libraries they share.
-func (p plugin) GetSimilarSongsByTrack(req metadata.SimilarSongsByTrackRequest) (*metadata.SimilarSongsResponse, error) {
-	res, err := p.GetSonicSimilarTracks(sonicsimilarity.GetSonicSimilarTracksRequest{Song: types.SongRef{ID: req.ID}, Count: 3 * req.Count})
+// cannot open then leave room for ones in the libraries they share. A new seed per
+// request makes two mixes from one track differ.
+func (plugin) GetSimilarSongsByTrack(req metadata.SimilarSongsByTrackRequest) (*metadata.SimilarSongsResponse, error) {
+	params := url.Values{"count": {strconv.Itoa(int(3 * req.Count))}, "seed": {strconv.FormatInt(rand.Int64(), 10)}}
+	if err := seed(params, "", req.ID); err != nil {
+		return nil, err
+	}
+	res, err := query("/similar", params)
 	if err != nil {
 		return nil, err
 	}

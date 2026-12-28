@@ -43,6 +43,11 @@ const (
 	wFit, wSmooth, wRelease, wArtist         = 0.8, 0.2, 0.5, 0.5
 )
 
+// Unlike LMS, which ranks every candidate, a mix given an rng holds back this share
+// of them at random until the others run out, so that one seed track yields
+// different mixes.
+const heldBack = 1.0 / 3
+
 // notFound is a seed the index cannot answer for; the API returns 404.
 type notFound string
 
@@ -487,7 +492,9 @@ type match struct {
 	Similarity float64 `json:"similarity"`
 }
 
-func (idx *Index) similar(ctx context.Context, seed, count int) ([]match, error) {
+// similar returns a mix of up to count tracks for the track seed. Without an rng
+// the same index gives the same mix every time.
+func (idx *Index) similar(ctx context.Context, seed, count int, rng *rand.Rand) ([]match, error) {
 	r := idx.rows()
 	if r.get(seed) == nil {
 		return nil, notFound(idx.paths[seed])
@@ -495,9 +502,13 @@ func (idx *Index) similar(ctx context.Context, seed, count int) ([]match, error)
 	d := idx.dist(idx.at(seed))
 	d[seed] = math.Inf(1)
 	var ranked []int
+	late := make([]float64, len(d))
 	for _, c := range argsort(d)[:min(count*oversample, len(d))] {
 		if d[c] <= idx.threshold && r.get(c) != nil {
 			ranked = append(ranked, c)
+			if rng != nil && rng.Float64() < heldBack {
+				late[c] = 10 // more than all penalties together
+			}
 		}
 	}
 	chosen, out, taken := []int{seed}, []match{}, map[string]bool{}
@@ -516,7 +527,7 @@ func (idx *Index) similar(ctx context.Context, seed, count int) ([]match, error)
 			break
 		}
 		smooth := idx.dist(idx.at(chosen[len(chosen)-1]))
-		b := best(ranked, func(c int) float64 { return penalty(r, c, chosen, smooth, d[c]) })
+		b := best(ranked, func(c int) float64 { return penalty(r, c, chosen, smooth, d[c]+late[c]) })
 		chosen = append(chosen, b)
 		r.get(b).take(taken)
 		out = append(out, match{r.get(b).song, 1 - d[b]})

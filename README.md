@@ -9,6 +9,9 @@ like, and six mood playlists per user, refreshed every second day.
 
 - Similar tracks and Instant Mix from the audio itself, not from tags or play
   history.
+- Instant Mix varies from one request to the next: in its tracks when more
+  qualify than it needs, otherwise only in their order. `getSonicSimilarTracks`
+  returns the same tracks in the same order until the library changes.
 - Mood playlists: "Happy Mix", "Sad Mix", "Relaxed Mix", "Aggressive Mix",
   "Party Mix" and "Dance Mix" for every user, 50 tracks each, drawn from the
   user's libraries and replaced every second day.

@@ -7,7 +7,7 @@
 // being analysed again. After a scan that changed something it rebuilds the
 // index (index.go) and swaps it in; queries use the old one until then.
 //
-//	GET /similar?size=&duration=&title=&count=N    tracks closest to one track
+//	GET /similar?size=&duration=&title=&count=N    tracks closest to one track; with &seed= a mix that varies by seed
 //	GET /path?start_size=&...&end_size=&...&count=N a route from one track to another
 //	GET /mood?name=&min=&seed=&page=&count=N       a shuffled page of the tracks scoring at least min (default 0.8) for a mood
 //	GET /health                                    index size, for the healthcheck
@@ -27,6 +27,7 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -316,9 +317,18 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.URL.Path {
 	case "/similar":
+		var rng *rand.Rand
+		if q.Has("seed") {
+			n, errSeed := strconv.ParseInt(q.Get("seed"), 10, 64)
+			if errSeed != nil {
+				fail(errSeed)
+				return
+			}
+			rng = rand.New(rand.NewSource(n))
+		}
 		var s int
 		if s, err = seed(""); err == nil {
-			res, err = idx.similar(r.Context(), s, count)
+			res, err = idx.similar(r.Context(), s, count, rng)
 		}
 	case "/path":
 		var s, e int

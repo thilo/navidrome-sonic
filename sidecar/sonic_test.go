@@ -261,7 +261,7 @@ func TestIndex(t *testing.T) {
 		t.Error("unknown size found")
 	}
 	ctx := t.Context()
-	res, _ := idx.similar(ctx, 0, 2)
+	res, _ := idx.similar(ctx, 0, 2, nil)
 	if picks := names(res); !slices.Equal(picks, []string{"other", "same"}) {
 		t.Error(picks)
 	}
@@ -274,7 +274,7 @@ func TestIndex(t *testing.T) {
 	if _, err := idx.db.Exec("DELETE FROM track WHERE path = 'other'"); err != nil {
 		t.Fatal(err)
 	}
-	sim, _ := idx.similar(ctx, 0, 10)
+	sim, _ := idx.similar(ctx, 0, 10, nil)
 	res, _ = idx.route(ctx, 0, 3, 4)
 	if slices.Contains(append(names(sim), names(res)...), "other") || len(sim) == 0 {
 		t.Error(names(sim), names(res))
@@ -286,8 +286,32 @@ func TestIndex(t *testing.T) {
 	if res, err := idx.route(gone, 0, 3, 4); err == nil || res != nil {
 		t.Error("route after cancel", names(res), err)
 	}
-	if res, err := idx.similar(gone, 0, 10); err == nil || res != nil {
+	if res, err := idx.similar(gone, 0, 10, nil); err == nil || res != nil {
 		t.Error("similar after cancel", names(res), err)
+	}
+
+	// Without a seed /similar repeats itself; with one the mix depends on the seed.
+	index.Store(idx)
+	defer index.Store(nil)
+	mix := func(params string) string {
+		w := httptest.NewRecorder()
+		handle(w, httptest.NewRequest("GET", fmt.Sprintf("/similar?size=%d&count=20%s", sizeOf("seed"), params), nil))
+		return w.Body.String()
+	}
+	idx.threshold = math.Inf(1)
+	if mix("") != mix("") || mix("&seed=1") != mix("&seed=1") || mix("&seed=1") == mix("&seed=2") || mix("&seed=1") == mix("") {
+		t.Error(mix(""), mix("&seed=1"), mix("&seed=2"))
+	}
+	// Held-back candidates still fill a mix the others leave short.
+	all, _ := idx.similar(ctx, 0, len(rows), nil)
+	varied, _ := idx.similar(ctx, 0, len(rows), rand.New(rand.NewSource(1)))
+	if !slices.Equal(slices.Sorted(slices.Values(names(all))), slices.Sorted(slices.Values(names(varied)))) {
+		t.Error(names(all), names(varied))
+	}
+	w := httptest.NewRecorder()
+	handle(w, httptest.NewRequest("GET", fmt.Sprintf("/similar?size=%d&seed=x", sizeOf("seed")), nil))
+	if w.Code != 400 {
+		t.Error(w.Code, w.Body.String())
 	}
 
 	// Moods: only tracks at the floor or above, a recording once even when it is in two libraries.
@@ -301,7 +325,6 @@ func TestIndex(t *testing.T) {
 	}
 	// Without min the endpoint applies its default.
 	index.Store(m)
-	defer index.Store(nil)
 	for params, want := range map[string]int{"": 2, "&min=0": 3} {
 		w := httptest.NewRecorder()
 		handle(w, httptest.NewRequest("GET", "/mood?name=happy&seed=1&page=0&count=10"+params, nil))
