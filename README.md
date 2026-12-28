@@ -178,6 +178,9 @@ On a 2-core x86 server (AVX-512, no VNNI) shared with other services.
 | Processes and threads | 13 |
 | Analysing the whole library | about 25 tracks a minute (measured on 0.3.0, which uses about the same CPU per track) |
 
+**Without AVX** (Celeron J4105, 1.1.0): about 20 tracks a minute, 55 MiB, 9-minute
+image build ([report](https://github.com/thilo/navidrome-sonic/issues/3)).
+
 **Embedding models**, model CPU per track on up to 20 patches (MAEST: 8), one
 thread, decoding excluded:
 
